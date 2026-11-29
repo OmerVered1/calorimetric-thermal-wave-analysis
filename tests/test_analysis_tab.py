@@ -1045,3 +1045,38 @@ def test_peaks_step_draws_the_snap_series(tab, smooth):
     # results / back to the region: raw again
     tab.go("region")
     assert tab._drawn[0] in ("raw", "full")
+
+
+def test_radius_combo_api_and_parsing(qapp):
+    from ctwa.ui.analysis_settings import SettingsPanel
+    import math
+    p = SettingsPanel()
+    p.r1_spin.setValue(3.6)
+    assert p.r1_spin.currentText() == "3.6" and p.r1_spin.value() == 3.6
+    p.r2_spin.setEditText("9,5")
+    assert p.r2_spin.value() == 9.5 and p.radii_ok()
+    p.r2_spin.setEditText("9.5 mm")
+    assert p.r2_spin.value() == 9.5
+    p.r2_spin.setEditText("junk")
+    assert math.isnan(p.r2_spin.value()) and not p.radii_ok()
+    assert p.radii_note.isHidden() is False
+
+
+def test_radius_presets_keep_a_value_outside_them_and_signal_changes(qapp):
+    from ctwa.ui.analysis_settings import SettingsPanel
+    p = SettingsPanel()
+    seen = []
+    p.changed.connect(lambda: seen.append(1))
+    p.set_radius_presets(["3.6", "6.72"], ["9.5", "14.86"])
+    assert [p.r1_spin.itemText(i) for i in range(p.r1_spin.count())][:2] == ["3.6", "6.72"]
+    p.r1_spin.setValue(4.4)
+    assert seen and p.r1_spin.value() == 4.4
+    p.set_radius_presets(["3.6"], ["9.5"])
+    assert p.r1_spin.value() == 4.4
+
+
+def test_junk_radius_disables_analyze(tab):
+    tab.settings.r1_spin.setEditText("abc")
+    assert not tab.analyze_btn.isEnabled()
+    tab.settings.r1_spin.setEditText("6.72")
+    assert tab.analyze_btn.isEnabled()

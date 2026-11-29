@@ -16,7 +16,7 @@ class ExperimentDetailsDialog(QDialog):
 
     def __init__(self, parent: Optional[QWidget], name: Optional[str], details: dict,
                  taken_names: Optional[Set[str]] = None, settings=None,
-                 sample_names: Iterable[str] = ()) -> None:
+                 sample_names: Iterable[str] = (), rows: Iterable[dict] = ()) -> None:
         super().__init__(parent)
         self._taken = set(taken_names or ())
         self._has_name = name is not None
@@ -27,9 +27,9 @@ class ExperimentDetailsDialog(QDialog):
             form.addRow("Name", self.name_edit)
         self.form = DetailsForm()
         self.form.set_values(details)
-        if settings is not None or sample_names:
-            for key in ("sample", "power_source", "response_device"):
-                self.form.set_presets(key, presets_for(key, settings, sample_names))
+        if settings is not None or sample_names or rows:
+            for key in ("sample", "power_source", "response_device", "r1_mm", "r2_mm"):
+                self.form.set_presets(key, presets_for(key, settings, sample_names, rows))
         self.edits: Dict[str, QWidget] = self.form.fields
         form.addRow(self.form)
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)

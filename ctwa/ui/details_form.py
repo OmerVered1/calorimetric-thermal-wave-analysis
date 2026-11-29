@@ -4,6 +4,7 @@ Shared by the New dialog and the Run details box in the experiment Settings tab.
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Dict, Iterable, List
 
 from PySide6.QtCore import Signal
@@ -11,15 +12,24 @@ from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QComboBox, QFormLayout, QLineEdit, QWidget
 
 from ctwa import theme
-from ctwa.experiment_details import FIELDS, FILL_IN_NEW, RESPONSE_PRESETS, SOURCE_PRESETS
+from ctwa.experiment_details import (FIELDS, FILL_IN_NEW, RESPONSE_PRESETS, SOURCE_PRESETS,
+                                     parse_number)
 from ctwa.ui.save_panel import GAS_CHOICES
 
 __all__ = ["PresetCombo", "DetailsForm", "remembered", "remember", "presets_for",
-           "TEMPERATURE_HINT", "MAX_REMEMBERED"]
+           "radius_presets", "format_radius", "TEMPERATURE_HINT", "MAX_REMEMBERED"]
 
 TEMPERATURE_HINT = "leave blank = automatic"
 MAX_REMEMBERED = 30
-_PRESET_FIELDS = ("sample", "power_source", "response_device")
+_RADIUS_FIELDS = ("r1_mm", "r2_mm")
+_PRESET_FIELDS = ("sample", "power_source", "response_device") + _RADIUS_FIELDS
+_RADIUS_DEFAULTS = {"r1_mm": "6.72", "r2_mm": "14.86"}
+
+
+def format_radius(value) -> str:
+    """6.72 -> '6.72', 9.5 -> '9.5', 3.0 -> '3'; '' when it is not a number."""
+    v = parse_number(value)
+    return "" if v is None else "%g" % v
 
 
 def _key(field: str) -> str:
@@ -40,18 +50,40 @@ def remember(settings, details: dict) -> None:
     """Put the sample / power source / response device of `details` at the front of their lists."""
     for field in _PRESET_FIELDS:
         value = str((details or {}).get(field) or "").strip()
+        if field in _RADIUS_FIELDS:
+            value = format_radius(value)
         if not value or value == FILL_IN_NEW:
             continue
         items = [value] + [v for v in remembered(settings, field) if v != value]
         settings.setValue(_key(field), items[:MAX_REMEMBERED])
 
 
-def presets_for(field: str, settings, sample_names: Iterable[str] = ()) -> List[str]:
-    """Built-in presets, then (for sample) the database names, then remembered values."""
+def radius_presets(field: str, rows: Iterable[dict]) -> List[str]:
+    """Distinct radii of the database rows (2 decimals), most frequent first; ties by value."""
+    counts: Counter = Counter()
+    for r in rows or ():
+        v = parse_number((r or {}).get(field))
+        if v is not None and v > 0:
+            counts["%g" % round(v, 2)] += 1
+    return [k for k, _n in sorted(counts.items(), key=lambda kv: (-kv[1], float(kv[0])))]
+
+
+def presets_for(field: str, settings, sample_names: Iterable[str] = (),
+                rows: Iterable[dict] = ()) -> List[str]:
+    """Built-in presets, then the database's (sample names / radii), then remembered values.
+    Radii: database values by frequency, then the C80 defaults, then typed ones."""
     builtin = {"power_source": SOURCE_PRESETS, "response_device": RESPONSE_PRESETS}.get(field, ())
     names = [str(n).strip() for n in sample_names] if field == "sample" else []
+    if field in _RADIUS_FIELDS:
+        names = radius_presets(field, rows)
+        builtin = (_RADIUS_DEFAULTS[field],)
+        return _dedupe(names + list(builtin) + (remembered(settings, field) if settings is not None else []))
+    return _dedupe(list(builtin) + names + (remembered(settings, field) if settings is not None else []))
+
+
+def _dedupe(values: Iterable[str]) -> List[str]:
     out: List[str] = []
-    for v in list(builtin) + names + (remembered(settings, field) if settings is not None else []):
+    for v in values:
         if v and v != FILL_IN_NEW and v not in out:
             out.append(v)
     return out
@@ -76,7 +108,7 @@ class PresetCombo(QComboBox):
         self.lineEdit().textChanged.connect(self.textChanged)
 
     def set_presets(self, presets: Iterable[str]) -> None:
-        text = self.value()
+        text = self.currentText()
         self._presets = [p for p in presets if p != FILL_IN_NEW]
         self.blockSignals(True)
         self.clear()

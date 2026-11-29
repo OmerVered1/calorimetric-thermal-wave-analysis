@@ -1127,6 +1127,7 @@ class ExperimentsSidebar(QGroupBox):
         # MainWindow replaces these: the connected devices, and (settings, sample names) for the presets
         self.defaults_provider = lambda: experiment_details.default_details(None, None)
         self.presets_provider = lambda: (None, ())
+        self.rows_provider = lambda: []   # database rows, for the radius presets
         self._dirty = False
         self._suppress_select = False
         self._setup_ui()
@@ -1268,7 +1269,8 @@ class ExperimentsSidebar(QGroupBox):
             i += 1
         settings, sample_names = self.presets_provider()
         dialog = ExperimentDetailsDialog(self, f"Experiment {i}", self.defaults_provider(), existing,
-                                         settings=settings, sample_names=sample_names)
+                                         settings=settings, sample_names=sample_names,
+                                         rows=self.rows_provider())
         if dialog.exec() != QDialog.Accepted:
             return
         name, details = dialog.values()
@@ -3180,6 +3182,7 @@ class MainWindow(QMainWindow):
         self.experiments_sidebar.new_requested.connect(self._new_experiment)
         self.experiments_sidebar.defaults_provider = self._connected_details_defaults
         self.experiments_sidebar.presets_provider = lambda: (self.settings, self._sample_names())
+        self.experiments_sidebar.rows_provider = self._result_rows
         self.experiments_sidebar.clone_requested.connect(self._clone_experiment)
         self.experiments_sidebar.notes_changed.connect(self._on_notes_changed)
         iv_outer_splitter.addWidget(self.experiments_sidebar)
@@ -3633,8 +3636,23 @@ class MainWindow(QMainWindow):
             return []
         return sorted(n for n in names if n)
 
+    def _result_rows(self) -> list:
+        loader = getattr(self, "results_loader", None)
+        if loader is None:
+            return []
+        try:
+            return list(loader.rows())
+        except Exception:
+            return []
+
     def _refresh_detail_presets(self, *_rows):
         names = self._sample_names()
+        rows = self._result_rows()
+        radii = {f: details_module.presets_for(f, self.settings, rows=rows) for f in ("r1_mm", "r2_mm")}
+        for field, presets in radii.items():
+            self.run_details_form.set_presets(field, presets)
+        if getattr(self, "analysis_tab", None) is not None:
+            self.analysis_tab.set_radius_presets(radii["r1_mm"], radii["r2_mm"])
         for field in ("sample", "power_source", "response_device"):
             presets = details_module.presets_for(field, self.settings, names)
             self.run_details_form.set_presets(field, presets)

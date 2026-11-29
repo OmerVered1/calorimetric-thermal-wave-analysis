@@ -430,6 +430,9 @@ class AnalysisTab(QWidget):
         self.worker.load(path)
         self._update_controls()
 
+    def set_radius_presets(self, r1, r2) -> None:
+        self.settings.set_radius_presets(r1, r2)
+
     def _on_loaded(self, run: LoadedRun) -> None:
         if run.path != self._path:
             return

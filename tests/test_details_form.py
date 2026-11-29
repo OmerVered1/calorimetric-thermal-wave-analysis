@@ -119,3 +119,32 @@ def test_dialog_still_returns_name_and_details_and_refuses_bad_names(app, monkey
     assert d.result() == QDialog.Accepted
     name, vals = d.values()
     assert name == "Fresh" and vals["sample"] == "S"
+
+
+def _rows(*pairs):
+    return [{"r1_mm": a, "r2_mm": b} for a, b in pairs]
+
+
+def test_radius_presets_order_database_then_defaults_then_typed(app, settings):
+    rows = _rows((3.6, 9.5), (3.6, 9.5), (3.6, 9.5), (5.61, 9.94))
+    remember(settings, {"r1_mm": "4,2", "r2_mm": "junk"})
+    assert presets_for("r1_mm", settings, rows=rows) == ["3.6", "5.61", "6.72", "4.2"]
+    assert presets_for("r2_mm", settings, rows=rows) == ["9.5", "9.94", "14.86"]
+    assert presets_for("r1_mm", None) == ["6.72"]
+
+
+def test_radius_combos_in_the_form_end_with_fill_in_new_and_keep_strings(app):
+    f = DetailsForm()
+    f.set_presets("r1_mm", ["3.6", "6.72"])
+    assert isinstance(f.fields["r1_mm"], PresetCombo)
+    assert _items(f.fields["r1_mm"]) == ["3.6", "6.72", FILL_IN_NEW]
+    f.set_values({"r1_mm": "3.6", "r2_mm": "9.5"})
+    assert f.values()["r1_mm"] == "3.6" and f.values()["r2_mm"] == "9.5"
+    f.set_presets("r1_mm", ["6.72"])            # a refresh keeps a value outside the presets
+    assert f.values()["r1_mm"] == "3.6"
+
+
+def test_dialog_fills_radius_presets_from_rows(app, settings):
+    d = ExperimentDetailsDialog(None, "E", {"r1_mm": "6.72"}, settings=settings,
+                                rows=_rows((3.6, 9.5)))
+    assert _items(d.form.fields["r1_mm"])[:2] == ["3.6", "6.72"]

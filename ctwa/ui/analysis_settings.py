@@ -7,10 +7,12 @@ from typing import Optional
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout,
-                               QFrame, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+                               QFrame, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
 from ctwa import theme
 from ctwa.analysis.types import AnalysisParams
+from ctwa.experiment_details import parse_number
+from ctwa.ui.details_form import PresetCombo
 
 MODES = [  # (value, label) as in the webapp's mode control, same order
     ("AutoFit", "Auto (sine fit)"),
@@ -30,6 +32,36 @@ def _spin(lo, hi, value, decimals, step, suffix) -> QDoubleSpinBox:
     s.setValue(value)
     s.setSuffix(suffix)
     return s
+
+
+class RadiusCombo(PresetCombo):
+    """Editable radius dropdown with the spin box's API: `value()` is a float (NaN when the text
+    is not a number), `setValue(float)`, and `valueChanged(float)` on any change of the text."""
+
+    valueChanged = Signal(float)
+
+    def __init__(self, value: float, presets=(), parent=None) -> None:
+        super().__init__(presets, parent)
+        self.setMinimumContentsLength(7)
+        self.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.setValue(value)
+        self.lineEdit().textChanged.connect(lambda _t: self.valueChanged.emit(self.value()))
+
+    def value(self) -> float:
+        v = parse_number(self.currentText())
+        return float("nan") if v is None else v
+
+    def setValue(self, value: float) -> None:
+        self.setEditText("%g" % value)
+
+
+def _with_unit(w: QWidget, unit: str) -> QWidget:
+    box = QWidget()
+    lay = QHBoxLayout(box)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.addWidget(w, 1)
+    lay.addWidget(QLabel(unit))
+    return box
 
 
 class SettingsPanel(QFrame):
@@ -67,8 +99,8 @@ class SettingsPanel(QFrame):
         self.shift_spin.setRange(-20, 20)
         self.shift_spin.setToolTip("Whole periods added to the lag as read within one period "
                                    "(for a lag longer than a period)")
-        self.r1_spin = _spin(0.1, 1000, DEFAULT_R1, 2, 0.01, " mm")
-        self.r2_spin = _spin(0.1, 1000, DEFAULT_R2, 2, 0.01, " mm")
+        self.r1_spin = RadiusCombo(DEFAULT_R1, ["%g" % DEFAULT_R1])
+        self.r2_spin = RadiusCombo(DEFAULT_R2, ["%g" % DEFAULT_R2])
         self._rows = {}
         for key, label, w in (("mode", "Mode", self.mode_combo),
                               ("period", "Period override", self.period_spin),
@@ -77,8 +109,9 @@ class SettingsPanel(QFrame):
                               ("r1", "Inner radius r₁", self.r1_spin),
                               ("r2", "Outer radius r₂", self.r2_spin)):
             lab = QLabel(label)
-            form.addRow(lab, w)
-            self._rows[key] = (lab, w)
+            shown = _with_unit(w, "mm") if isinstance(w, RadiusCombo) else w
+            form.addRow(lab, shown)
+            self._rows[key] = (lab, shown)
 
         self.smooth_check = QCheckBox("Smooth to single sine")
         self.smooth_check.setToolTip("Fit A·sin(ωt+φ) to source and response, "
@@ -118,6 +151,10 @@ class SettingsPanel(QFrame):
 
     def set_mode(self, mode: str) -> None:
         self.mode_combo.setCurrentIndex(self.mode_combo.findData(mode))
+
+    def set_radius_presets(self, r1: list, r2: list) -> None:
+        self.r1_spin.set_presets(r1)
+        self.r2_spin.set_presets(r2)
 
     def radii_ok(self) -> bool:
         return self.r2_spin.value() > self.r1_spin.value()
