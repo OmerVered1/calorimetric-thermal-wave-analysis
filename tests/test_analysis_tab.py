@@ -15,6 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 
 from ctwa.analysis.jsmath import js_to_precision  # noqa: E402
 from ctwa.ui.analysis_tab import AnalysisTab  # noqa: E402
@@ -1080,3 +1081,83 @@ def test_junk_radius_disables_analyze(tab):
     assert not tab.analyze_btn.isEnabled()
     tab.settings.r1_spin.setEditText("6.72")
     assert tab.analyze_btn.isEnabled()
+
+
+# ---- ② Region: each y axis fits what is visible ----
+
+def _vbs(tab):
+    return (tab.plot.getPlotItem().vb, tab.src_curve), (tab._vb2, tab.resp_curve)
+
+
+def _assert_fits_visible(tab, curves=None):
+    x0, x1 = _x_range(tab)
+    for vb, curve in _vbs(tab):
+        x, y = (np.asarray(a, dtype=float) for a in (curve.xData, curve.yData))
+        inside = y[(x >= x0) & (x <= x1)]
+        y0, y1 = vb.viewRange()[1]
+        span = inside.max() - inside.min()
+        assert y0 <= inside.min() + 1e-9 and y1 >= inside.max() - 1e-9
+        assert (y1 - y0) <= span * 1.2 + 1e-9, "y range wider than the visible data plus ~10 %"
+
+
+def _flush():
+    QApplication.processEvents()
+    QTest.qWait(20)
+
+
+def test_region_fits_each_axis_to_the_visible_data(tab):
+    tab.go("region")
+    _flush()
+    _assert_fits_visible(tab)
+    x0, x1 = _x_range(tab)
+    ts = np.asarray(tab.src_curve.xData, dtype=float)
+    assert x0 <= ts.min() and x1 >= ts.max()          # the whole run in time
+
+
+def test_region_refits_both_axes_when_the_time_range_changes(tab):
+    tab.go("region")
+    _flush()
+    whole = [tuple(vb.viewRange()[1]) for vb, _c in _vbs(tab)]
+    lo, hi = tab.region.getRegion()
+    tab.plot.getPlotItem().setXRange(lo, lo + (hi - lo) / 3, padding=0)
+    _flush()
+    _assert_fits_visible(tab)
+    assert [tuple(vb.viewRange()[1]) for vb, _c in _vbs(tab)] != whole
+
+
+def test_region_right_axis_only_wheel_is_kept_until_the_time_range_changes(tab):
+    from tests.test_dual_axis import FakeWheel
+    from PySide6.QtCore import QPointF
+    tab.show()
+    tab.go("region")
+    _flush()
+    ax = tab.plot.getPlotItem().getAxis("right")
+    main = tab.plot.getPlotItem().vb
+    y0, r0 = main.viewRange()[1][:], tab._vb2.viewRange()[1][:]
+    r = tab._vb2.sceneBoundingRect()
+    ax.wheelEvent(FakeWheel(QPointF(r.right() + 10, r.center().y()), QPointF(2, 2)))
+    _flush()
+    zoomed = tab._vb2.viewRange()[1][:]
+    assert zoomed != r0 and main.viewRange()[1] == y0
+    lo, hi = tab.region.getRegion()
+    tab.plot.getPlotItem().setXRange(lo, hi, padding=0)
+    _flush()
+    _assert_fits_visible(tab)
+    assert tab._vb2.viewRange()[1] != zoomed
+
+
+def test_region_fit_uses_the_smoothed_curves(tab):
+    tab.worker.smoothed_full = lambda p: None
+    tab.settings.smooth_check.setChecked(True)
+    tab.go("region")
+    s = tab.run.synced
+    ts, tc = np.asarray(s.t_src, dtype=float), np.asarray(s.t_cal, dtype=float)
+    vs, vc = 5.0 + 0.5 * np.sin(ts), -20.0 + 2.0 * np.sin(tc)
+    tab._on_smoothed_ready(tab.run.path, (ts, vs, tc, vc))
+    assert tab._drawn[0] == "full"
+    _flush()
+    _assert_fits_visible(tab)
+    y0, y1 = tab.plot.getPlotItem().vb.viewRange()[1]
+    assert 4.0 < y0 < 5.0 and 5.0 < y1 < 6.0          # the smoothed source, not the raw one
+    r0, r1 = tab._vb2.viewRange()[1]
+    assert -23 < r0 < -21 and -19 < r1 < -17

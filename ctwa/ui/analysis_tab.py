@@ -231,8 +231,7 @@ class AnalysisTab(QWidget):
         self._top.setVisible(step != "setup")
         self._top.setCurrentWidget(self.result_figure if self._show_result_figure(step) else self.plot)
         if step == "region":
-            item.vb.autoRange()
-            self._vb2.autoRange()
+            self._fit_whole_run()
         elif step == "peaks":
             self._ensure_markers_placed()
         self._refresh_curves()
@@ -286,9 +285,44 @@ class AnalysisTab(QWidget):
         self._fit_y(item.vb, self.src_curve, x0, x1)
         self._fit_y(self._vb2, self.resp_curve, x0, x1)
 
+    def _fit_whole_run(self) -> None:
+        """② shows the whole run in time, each y axis fitted to what is visible."""
+        xs = [np.asarray(c.xData, dtype=float) for c in (self.src_curve, self.resp_curve)
+              if c.xData is not None and len(c.xData)]
+        if not xs:
+            return
+        lo, hi = min(float(x.min()) for x in xs), max(float(x.max()) for x in xs)
+        self._fitting = True
+        try:
+            self.plot.getPlotItem().vb.setXRange(lo, hi)
+        finally:
+            self._fitting = False
+        self._fit_visible_y()
+
+    def _fit_visible_y(self) -> None:
+        """Fit both y axes to the data inside the current time view (what ③/④ and the Results chart do)."""
+        x0, x1 = self.plot.getPlotItem().vb.viewRange()[0]
+        self._fitting = True
+        try:
+            self._fit_y(self.plot.getPlotItem().vb, self.src_curve, x0, x1)
+            self._fit_y(self._vb2, self.resp_curve, x0, x1)
+        finally:
+            self._fitting = False
+        self._yzoom.relearn()
+
+    def _on_x_range_changed(self, *_a) -> None:
+        """A zoom or pan in time on ②: refit y once the event is over (a y-only change never gets here).
+        Deferred so the dual-axis zoom link has finished its own sync of the event first."""
+        if self._step == "region" and not self._fitting and self.run is not None:
+            self._refit_timer.start()
+
+    def _refit_if_region(self) -> None:
+        if self._step == "region" and self.run is not None:
+            self._fit_visible_y()
+
     @staticmethod
     def _fit_y(vb, curve, x0: float, x1: float) -> None:
-        x, y = curve.getData()
+        x, y = curve.xData, curve.yData      # all of it (getData() is clipped to the view and downsampled)
         if x is None or y is None or len(x) == 0:
             return
         x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
@@ -353,6 +387,12 @@ class AnalysisTab(QWidget):
         item.getAxis("right").linkToView(self._vb2)
         self._vb2.setXLink(item)
         self._yzoom = link_y_zoom(item.vb, self._vb2)
+        self._fitting = False
+        self._refit_timer = QTimer(self)
+        self._refit_timer.setSingleShot(True)
+        self._refit_timer.setInterval(0)
+        self._refit_timer.timeout.connect(self._refit_if_region)
+        item.vb.sigXRangeChanged.connect(self._on_x_range_changed)
         item.vb.sigResized.connect(self._sync_views)
         self.src_curve = pg.PlotDataItem(pen=theme.pen(self._src_color))
         self.resp_curve = pg.PlotDataItem(pen=theme.pen(self._resp_color))
@@ -455,8 +495,7 @@ class AnalysisTab(QWidget):
         for line, (t, _v) in zip(self.markers, clicks):
             line.setValue(t)
         self._sync_views()
-        self.plot.getPlotItem().vb.autoRange()
-        self._vb2.autoRange()
+        self._fit_whole_run()
         started = run.header.get("started")
         self._title_base = os.path.basename(run.path) + (("  —  %s" % started) if started else "")
         self.title.setText(self._title_base)
@@ -512,8 +551,7 @@ class AnalysisTab(QWidget):
         self.src_curve.setData(np.asarray(ts), np.asarray(vs))
         self.resp_curve.setData(np.asarray(tc), np.asarray(vc))
         if self._step == "region":
-            self.plot.getPlotItem().vb.autoRange()
-            self._vb2.autoRange()
+            self._fit_whole_run()
         elif self._step in ("peaks", "results"):
             self._zoom_to_region()
 
