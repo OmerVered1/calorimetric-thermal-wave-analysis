@@ -20,7 +20,7 @@ from ctwa.ui.results.figure_view import FigureView
 from ctwa.ui.results.fmt import (HISTORY_SEARCH_FIELDS, compare_cells, js_str, js_to_fixed, matches_fields,
                                  next_sort, run_label_text)
 from ctwa.ui.results.summary_logic import base_order
-from ctwa.ui.results.undo_bar import UndoBar
+from ctwa.ui.results.pending_deletes import PendingDeletes
 
 __all__ = ["HistoryTab", "HISTORY_COLS"]
 
@@ -176,15 +176,10 @@ class HistoryTab(QWidget):
         self._confirm = confirm or _ask_delete
         self._delay_ms = delay_ms
         self._confirming = False
-        self._sent: Dict[Any, Any] = {}              # id -> token (None while apply_delete is running)
-        self._inflight: Dict[Any, Any] = {}          # token -> id
-        self._done_seen: Dict[Any, int] = {}         # id -> refreshes that still listed it after write_done
-        self._calling: Optional[Any] = None
-        self._early: Optional[Any] = None
+        self._deletes = PendingDeletes(loader, delay_ms, self)
         self._rows: List[Dict[str, Any]] = []        # base order, with ln validity
         self._by_id: Dict[Any, Dict[str, Any]] = {}
         self._shown: List[Dict[str, Any]] = []       # what the table lists (search, sort, pending)
-        self._pending: set = set()                   # hidden by a delete in progress
         self._selected: Optional[int] = None
         self._want: Optional[int] = None
         self._sort: tuple = (None, None)
@@ -198,8 +193,8 @@ class HistoryTab(QWidget):
         loader.rows_changed.connect(self._on_rows)
         loader.failed.connect(self._on_failed)
         loader.graph_loaded.connect(self._on_graph)
-        loader.write_done.connect(self._on_write_done)
-        loader.write_failed.connect(self._on_write_failed)
+        self._deletes.changed.connect(self._on_undone)
+        self._deletes.failed.connect(self._on_delete_failed)
         rows = loader.rows()
         if rows:
             self._on_rows(rows)
@@ -227,9 +222,7 @@ class HistoryTab(QWidget):
         theme.set_role(self.error_label, "danger")
         self.error_label.setWordWrap(True)
         self.error_label.hide()
-        self.undo_bar = UndoBar()
-        self.undo_bar.undone.connect(self._on_undone)
-        self.undo_bar.expired.connect(self._send)
+        self.undo_bar = self._deletes.undo_bar
         self.banner_label = QLabel()                 # a failed refresh while rows are on screen
         theme.set_role(self.banner_label, "danger")
         self.banner_label.setWordWrap(True)
@@ -412,18 +405,7 @@ class HistoryTab(QWidget):
         self._after_rows(prev)
 
     def _prune_pending(self) -> None:
-        for id in list(self._pending):
-            if id not in self._by_id:                # gone (deleted, or removed elsewhere)
-                self._pending.discard(id)
-                self.undo_bar.discard(id)            # nothing left to undo or send
-                self._sent.pop(id, None)
-                self._done_seen.pop(id, None)
-            elif id in self._done_seen:              # deleted, yet a refresh still lists it
-                self._done_seen[id] += 1
-                if self._done_seen[id] >= 2:         # the second one is surely after the delete: show it
-                    self._pending.discard(id)
-                    self._sent.pop(id, None)
-                    del self._done_seen[id]
+        self._deletes.prune(self._by_id)
 
     def _after_rows(self, prev_shown_ids: List[Any]) -> None:
         sel = self._selected
@@ -614,6 +596,10 @@ class HistoryTab(QWidget):
             self.open_in_viewer.emit(self._selected)
 
     # ---- delete ----
+    @property
+    def _pending(self) -> set:
+        return self._deletes.pending
+
     def pending_ids(self) -> List[int]:
         return sorted(self._pending)
 
@@ -646,51 +632,17 @@ class HistoryTab(QWidget):
             after, before = ids[i + 1:i + 2], (ids[i - 1:i] if i > 0 else [])
             neighbour = (after or before or [None])[0]
         self._set_error("")
-        self._pending.add(id)
-        self.undo_bar.add(id, self._delay_ms)
+        self._deletes.queue([id])
         self._refresh_view(select=neighbour)
 
     def flush_pending(self) -> None:
         """Send every delete still waiting out its Undo window, now."""
-        self.undo_bar.flush()
+        self._deletes.flush()
 
     def _on_undone(self, id: int) -> None:
-        self._pending.discard(id)
         self._refresh_view(select=id if id in self._by_id else "keep")
 
-    def _send(self, id: int) -> None:
-        if id in self._sent:                         # never twice
-            return
-        self._sent[id] = None
-        self._calling, self._early = id, None
-        try:
-            token = self._loader.apply_delete(id)
-        finally:
-            self._calling = None
-        if self._early is not None:                  # failed before the token came back; already settled
-            self._early = None
-            return
-        self._sent[id] = token
-        self._inflight[token] = id
-
-    def _on_write_done(self, op: str, token: int, _result) -> None:
-        id = self._inflight.pop(token, None) if op == "delete" else None
-        if id is None:
-            return
-        self._sent.pop(id, None)
-        if id in self._by_id:
-            self._done_seen[id] = 0                  # stays hidden until a refresh no longer lists it
-
-    def _on_write_failed(self, op: str, token: int, kind: str, msg: str) -> None:
-        if op != "delete":
-            return
-        id = self._inflight.pop(token, None)
-        if id is None and self._calling is not None and self._sent.get(self._calling, 0) is None:
-            id, self._early = self._calling, self._calling     # the loader failed inside apply_delete
-        if id is None:
-            return
-        self._sent.pop(id, None)
-        self._pending.discard(id)
+    def _on_delete_failed(self, id: int, kind: str, msg: str) -> None:
         text = "Failed to delete: %s" % msg
         self._set_error(text)
         self.message.emit(text)

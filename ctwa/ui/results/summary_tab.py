@@ -3,7 +3,7 @@ columns frozen, selection bar, CSV. Reads rows only from the shared ResultsLoade
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from PySide6.QtCore import QModelIndex, QSettings, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QMessageBox, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QMessageBox, QBu
 
 from ctwa import theme
 from ctwa.ui.results.fmt import next_sort
+from ctwa.ui.results.history_tab import _ask_delete
+from ctwa.ui.results.pending_deletes import PendingDeletes
 from ctwa.ui.results.summary_edit import EditSession, SummaryDelegate, initial_values
 from ctwa.ui.results.summary_logic import (ALWAYS_SHOWN, PRESETS, SUMMARY_COLS, csv_bytes, filter_rows,
                                            hidden_for_preset, preset_of, summary_stats)
@@ -151,9 +153,13 @@ class SummaryTab(QWidget):
     message = Signal(str)
     login_needed = Signal()
 
-    def __init__(self, loader, settings: Optional[QSettings] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, loader, settings: Optional[QSettings] = None, parent: Optional[QWidget] = None,
+                 confirm: Optional[Callable[[str, str], bool]] = None, delay_ms: int = 6000) -> None:
         super().__init__(parent)
         self._loader = loader
+        self._confirm = confirm or _ask_delete
+        self._confirming = False
+        self._deletes = PendingDeletes(loader, delay_ms, self)
         self._settings = settings if settings is not None else _MemSettings()
         self._loaded = False
         self._session: Optional[EditSession] = None
@@ -189,6 +195,8 @@ class SummaryTab(QWidget):
         loader.failed.connect(self._on_failed)
         loader.write_done.connect(self._on_write_done)
         loader.write_failed.connect(self._on_write_failed)
+        self._deletes.changed.connect(lambda _id: self._sync_hidden())
+        self._deletes.failed.connect(self._on_delete_failed)
         self._apply_hidden()
         self._apply_density()
         rows = loader.rows()
@@ -353,14 +361,19 @@ class SummaryTab(QWidget):
         self.compare_button.clicked.connect(self._compare)
         self.sel_csv_button = QPushButton("Download CSV")
         self.sel_csv_button.clicked.connect(self._download_selected)
+        self.delete_button = QPushButton("Delete selected")
+        theme.set_role(self.delete_button, "danger")
+        self.delete_button.clicked.connect(self.delete_selected)
         self.sel_clear = QPushButton("Clear")
         self.sel_clear.clicked.connect(self.model.clear_selection)
         sl.addWidget(self.sel_label)
         sl.addStretch(1)
-        for w in (self.compare_button, self.sel_csv_button, self.sel_clear):
+        for w in (self.compare_button, self.sel_csv_button, self.delete_button, self.sel_clear):
             sl.addWidget(w)
         self.sel_bar.hide()
         root.addWidget(self.sel_bar)
+        self.undo_bar = self._deletes.undo_bar
+        root.addWidget(self.undo_bar)
 
     def _combo(self, label: str) -> QComboBox:
         c = QComboBox()
@@ -435,6 +448,8 @@ class SummaryTab(QWidget):
 
     def _on_rows(self, rows: List[dict]) -> None:
         self.model.set_rows(rows)
+        self._deletes.prune(set(self.model.ids()))
+        self.model.pending_hide(self._deletes.pending)
         self._after_rows()
         self._loaded = True
         self._failed_text = ""
@@ -507,6 +522,7 @@ class SummaryTab(QWidget):
         n = len(self.model.selected_ids())
         self.sel_bar.setVisible(n > 0)
         self.sel_label.setText("%d analyses selected" % n)
+        self.delete_button.setEnabled(n > 0 and not self._confirming)
         self.compare_button.setEnabled(n <= MAX_COMPARE)
         self.compare_button.setToolTip("Compare up to 4 at a time" if n > MAX_COMPARE else "")
         self._sync_select_all()
@@ -555,6 +571,48 @@ class SummaryTab(QWidget):
                 h.setSortIndicatorShown(True)
                 h.setSortIndicator(_KEYS.index(self._sort[0]) + 1,
                                    Qt.AscendingOrder if self._sort[1] == "asc" else Qt.DescendingOrder)
+
+    # ---- delete ----
+    def pending_ids(self) -> List[int]:
+        return sorted(self._deletes.pending)
+
+    def flush_pending(self) -> None:
+        """Send every delete still waiting out its Undo window, now."""
+        self._deletes.flush()
+
+    def delete_selected(self) -> None:
+        ids = [i for i in self.selected_ids() if i not in self._deletes.pending]
+        if not ids or self._confirming:
+            return
+        n = len(ids)
+        self._confirming = True
+        self.delete_button.setEnabled(False)
+        try:
+            ok = self._confirm("Delete %s?" % ("this analysis" if n == 1 else "%d analyses" % n),
+                               ("%d analyses (IDs %s) will be removed from the database permanently."
+                                % (n, ", ".join("#%d" % i for i in ids))) if n > 1 else
+                               "Analysis #%d will be removed from the database permanently." % ids[0])
+        finally:
+            self._confirming = False
+        ids = [i for i in ids if i in set(self.model.ids())]      # the list may have changed meanwhile
+        if not ok or not ids:
+            self._selection_changed()
+            return
+        self._deletes.queue(ids)
+        self._sync_hidden()
+
+    def _sync_hidden(self) -> None:
+        self.model.pending_hide(self._deletes.pending)
+        for i in self.model.selected_ids() & self._deletes.pending:   # a hidden row is never selected
+            self.model.set_selected(i, False)
+        self._update_view()
+
+    def _on_delete_failed(self, id: int, kind: str, msg: str) -> None:
+        text = "Failed to delete: %s" % msg
+        self.message.emit(text)
+        if kind == "login":
+            self.login_needed.emit()
+        self._sync_hidden()
 
     # ---- actions ----
     def _compare(self) -> None:

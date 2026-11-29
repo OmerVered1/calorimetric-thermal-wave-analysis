@@ -246,8 +246,8 @@ def test_double_delete_of_same_id_is_sent_once(make):
     tab.select_id(2)
     tab.delete_selected()
     assert tab.undo_bar.add(2) is False             # the same row can't be queued twice
-    tab._send(2)
-    tab._send(2)
+    tab._deletes._send(2)
+    tab._deletes._send(2)
     wait()
     assert deletes(loader) == [2]
 

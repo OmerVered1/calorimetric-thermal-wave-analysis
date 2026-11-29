@@ -84,11 +84,12 @@ class ResultsTab(QWidget):
 
     def has_pending(self) -> bool:
         """True while a delete waits out its Undo window."""
-        return self.history is not None and bool(self.history.pending_ids())
+        return self.history is not None and bool(self.history.pending_ids() or self.summary.pending_ids())
 
     def flush_pending(self) -> None:
         if self.history is not None:
             self.history.flush_pending()
+            self.summary.flush_pending()
 
     def status_text(self) -> str:
         return self.status_label.text()
